@@ -14,6 +14,9 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -121,6 +124,12 @@ public class MainActivity extends Activity {
 
     private String cleanUserAgent;
     private long lastBackPressTime = 0L;
+
+    private String lastFailedUrl = HOME_URL;
+    private boolean mainFrameHasError = false;
+    private boolean autoRetryInFlight = false;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -321,18 +330,95 @@ public class MainActivity extends Activity {
         btnBg.setCornerRadius(dp(22));
         retryBtn.setBackground(btnBg);
         retryBtn.setPadding(dp(28), dp(10), dp(28), dp(10));
-        retryBtn.setOnClickListener(v -> {
-            errorOverlay.setVisibility(View.GONE);
-            String url = webView.getUrl();
-            if (TextUtils.isEmpty(url) || "about:blank".equals(url)) {
-                webView.loadUrl(HOME_URL);
-            } else {
-                webView.reload();
-            }
-        });
+        retryBtn.setOnClickListener(v -> reloadFromError());
         container.addView(retryBtn);
 
         return container;
+    }
+
+    private boolean isErrorOrBlankUrl(String url) {
+        if (TextUtils.isEmpty(url)) {
+            return true;
+        }
+        String lower = url.toLowerCase(Locale.US);
+        return "about:blank".equals(lower)
+                || lower.startsWith("chrome-error://")
+                || (!lower.startsWith("http://") && !lower.startsWith("https://"));
+    }
+
+    private boolean hasActiveNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return false;
+            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) {
+                return false;
+            }
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null
+                    && (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void reloadFromError() {
+        if (webView == null) {
+            return;
+        }
+        mainFrameHasError = false;
+        autoRetryInFlight = true;
+        if (errorOverlay != null) {
+            errorOverlay.setVisibility(View.GONE);
+        }
+        if (progressBar != null) {
+            progressBar.setVisibility(View.VISIBLE);
+        }
+        String targetUrl = !isErrorOrBlankUrl(lastFailedUrl) ? lastFailedUrl : HOME_URL;
+        String currentUrl = webView.getUrl();
+        if (isErrorOrBlankUrl(currentUrl)) {
+            webView.loadUrl(targetUrl);
+        } else {
+            webView.loadUrl(currentUrl);
+        }
+    }
+
+    private void registerNetworkCallback() {
+        if (networkCallback != null) {
+            return;
+        }
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) {
+                return;
+            }
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    runOnUiThread(() -> {
+                        if (webView != null && (mainFrameHasError || isErrorOrBlankUrl(webView.getUrl()))) {
+                            reloadFromError();
+                        }
+                    });
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception e) {
+            networkCallback = null;
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+            networkCallback = null;
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -459,8 +545,11 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             if (!isPopup) {
-                errorOverlay.setVisibility(View.GONE);
-                progressBar.setVisibility(View.VISIBLE);
+                if (!isErrorOrBlankUrl(url)) {
+                    mainFrameHasError = false;
+                    errorOverlay.setVisibility(View.GONE);
+                    progressBar.setVisibility(View.VISIBLE);
+                }
             }
         }
 
@@ -469,12 +558,25 @@ public class MainActivity extends Activity {
             CookieManager.getInstance().flush();
             if (!isPopup) {
                 progressBar.setVisibility(View.GONE);
+                autoRetryInFlight = false;
+                if (mainFrameHasError || isErrorOrBlankUrl(url)) {
+                    errorOverlay.setVisibility(View.VISIBLE);
+                } else {
+                    lastFailedUrl = url;
+                    errorOverlay.setVisibility(View.GONE);
+                }
             }
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (!isPopup && request != null && request.isForMainFrame()) {
+                mainFrameHasError = true;
+                autoRetryInFlight = false;
+                Uri failingUri = request.getUrl();
+                if (failingUri != null && !isErrorOrBlankUrl(failingUri.toString())) {
+                    lastFailedUrl = failingUri.toString();
+                }
                 String desc = (error != null && error.getDescription() != null)
                         ? error.getDescription().toString()
                         : "网络连接失败";
@@ -980,11 +1082,18 @@ public class MainActivity extends Activity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+            if (!autoRetryInFlight
+                    && (mainFrameHasError || isErrorOrBlankUrl(webView.getUrl()))
+                    && hasActiveNetwork()) {
+                reloadFromError();
+            }
         }
+        registerNetworkCallback();
     }
 
     @Override
     protected void onPause() {
+        unregisterNetworkCallback();
         CookieManager.getInstance().flush();
         if (webView != null) {
             webView.onPause();
