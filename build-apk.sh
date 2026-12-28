@@ -30,7 +30,7 @@ fi
 KEYSTORE="${KEYSTORE:-$PROJECT_DIR/chatgptweb-release.keystore}"
 KEY_ALIAS="${KEY_ALIAS:-chatgptweb}"
 KEY_PASS="${KEY_PASS:-chatgptweb2026}"
-APK_NAME="${APK_NAME:-ChatGPT-WebView-v1.0.0.apk}"
+APK_NAME="${APK_NAME:-ChatGPT-WebView-v1.0.1.apk}"
 
 echo "==> Checking toolchain..."
 for tool in "$AAPT2" "$ZIPALIGN"; do
@@ -53,8 +53,8 @@ echo "==> [2/5] Linking resources & generating R.java..."
     --java "$BUILD_DIR/gen" \
     --min-sdk-version 24 \
     --target-sdk-version 35 \
-    --version-code 1 \
-    --version-name "1.0.0" \
+    --version-code 2 \
+    --version-name "1.0.1" \
     --auto-add-overlay \
     -o "$BUILD_DIR/unsigned-unaligned.apk" \
     "$BUILD_DIR/res.zip"

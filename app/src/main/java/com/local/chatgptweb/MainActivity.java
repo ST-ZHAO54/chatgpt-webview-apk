@@ -125,15 +125,62 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        configureSystemBars();
-        buildLayout();
-        configureWebView(webView, false);
+        try {
+            buildLayout();
+            configureSystemBars();
+            configureWebView(webView, false);
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState);
-        } else {
-            webView.loadUrl(HOME_URL);
+            if (savedInstanceState != null) {
+                webView.restoreState(savedInstanceState);
+            } else {
+                webView.loadUrl(HOME_URL);
+            }
+        } catch (Throwable t) {
+            showStartupErrorScreen(t);
         }
+    }
+
+    private void showStartupErrorScreen(Throwable t) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setBackgroundColor(surfaceColor());
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(24);
+        box.setPadding(pad, pad * 2, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("启动时发生错误");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        title.setTextColor(isDarkTheme() ? Color.WHITE : Color.parseColor("#111111"));
+        box.addView(title);
+
+        final String detail = android.util.Log.getStackTraceString(t);
+        TextView msg = new TextView(this);
+        msg.setText(detail);
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        msg.setTextColor(isDarkTheme() ? Color.parseColor("#CCCCCC") : Color.parseColor("#444444"));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(12);
+        mlp.bottomMargin = dp(20);
+        msg.setLayoutParams(mlp);
+        box.addView(msg);
+
+        Button copyBtn = new Button(this);
+        copyBtn.setText("复制错误信息");
+        copyBtn.setAllCaps(false);
+        copyBtn.setOnClickListener(v -> {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("ChatGPTWeb Error", detail));
+                Toast.makeText(this, "已复制错误信息", Toast.LENGTH_SHORT).show();
+            }
+        });
+        box.addView(copyBtn);
+
+        scroll.addView(box);
+        setContentView(scroll);
     }
 
     private boolean isDarkTheme() {
@@ -147,18 +194,26 @@ public class MainActivity extends Activity {
 
     private void configureSystemBars() {
         Window window = getWindow();
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        if (window == null) {
+            return;
+        }
         int bg = surfaceColor();
-        window.setStatusBarColor(bg);
-        window.setNavigationBarColor(bg);
+        if (Build.VERSION.SDK_INT < 35) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(bg);
+            window.setNavigationBarColor(bg);
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(isDarkTheme() ? 0 : mask, mask);
+            View decor = window.getDecorView();
+            if (decor != null) {
+                WindowInsetsController controller = decor.getWindowInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(isDarkTheme() ? 0 : mask, mask);
+                }
             }
         } else {
             int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
@@ -222,6 +277,7 @@ public class MainActivity extends Activity {
         rootLayout.addView(errorOverlay);
 
         setContentView(rootLayout);
+        rootLayout.requestApplyInsets();
     }
 
     private LinearLayout buildErrorOverlay() {
